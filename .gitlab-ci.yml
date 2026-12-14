@@ -1,0 +1,126 @@
+---
+# GitLab CI for aioespweaver; the checks of .github/workflows/ci.yml.
+#
+# GitLab is where changes are merged; GitHub (espressif/aioespweaver) is a
+# mirror that `push_to_github` updates from the default branch, and where a
+# new version in pyproject.toml is published to PyPI with its GitHub tag and
+# Release (.github/workflows/release.yml).
+
+stages:
+  - lint
+  - test
+  - deploy
+
+variables:
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+  PYTHONUNBUFFERED: "1"
+
+cache:
+  key: "python-deps-v1"
+  paths:
+    - .cache/pip
+
+.python-base:
+  image: python:3.14.2
+  tags:
+    - shell
+  before_script:
+    - python3 -m venv .venv
+    - source .venv/bin/activate
+    - pip install --upgrade pip
+    - pip install -e ".[test,lint]"
+
+ruff:
+  extends: .python-base
+  stage: lint
+  script:
+    - ruff check .
+    - ruff format --check .
+
+codespell:
+  extends: .python-base
+  stage: lint
+  script:
+    # Configured by .codespellrc; scans the whole checkout.
+    - codespell
+
+mypy:
+  extends: .python-base
+  stage: lint
+  script:
+    - mypy aioespweaver tests
+
+pylint:
+  extends: .python-base
+  stage: lint
+  script:
+    - pylint aioespweaver
+
+pytest:
+  extends: .python-base
+  stage: test
+  script:
+    - |
+      pytest \
+        --cov=aioespweaver \
+        --cov-report=term-missing:skip-covered \
+        --cov-report=xml:coverage.xml \
+        --junitxml=report.xml
+  coverage: '/(?i)total.*? (100(?:\.0+)?\%|[1-9]?\d(?:\.\d+)?\%)$/'
+  artifacts:
+    when: always
+    paths:
+      - coverage.xml
+      - report.xml
+    reports:
+      junit: report.xml
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage.xml
+    expire_in: 30 days
+
+build:
+  extends: .python-base
+  stage: test
+  script:
+    - python tools/ci/release_notes.py --check
+    - pip install build twine
+    - python -m build
+    - twine check --strict dist/*
+
+push_to_github:
+  stage: deploy
+  rules:
+    # Releases are triggered automatically by default-branch pushes
+    # (.github/workflows/release.yml); mirror any version tag pushed manually.
+    - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/'
+      when: on_success
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      when: on_success
+    - when: never
+  image: python:3.14.2
+  tags:
+    - shell
+  variables:
+    GIT_STRATEGY: clone
+  needs:
+    - ruff
+    - codespell
+    - mypy
+    - pylint
+    - pytest
+    - build
+  script:
+    - install -m 700 -d ~/.ssh
+    - echo -n "$GH_PUSH_KEY" > ~/.ssh/id_rsa_base64
+    - base64 --decode --ignore-garbage ~/.ssh/id_rsa_base64 > ~/.ssh/id_rsa
+    - chmod 600 ~/.ssh/id_rsa
+    - |
+      cat > ~/.ssh/known_hosts <<'EOF'
+      github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+      EOF
+    - chmod 644 ~/.ssh/known_hosts
+    - git remote remove github &>/dev/null || true
+    - git remote add github git@github.com:espressif/aioespweaver.git
+    - ${CI_PROJECT_DIR}/tools/ci/push_to_github.sh
+    - echo "Pushed to GitHub"

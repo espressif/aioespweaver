@@ -1,0 +1,4 @@
+[codespell]
+skip = *.json,*.lock,.git,__pycache__,*.pyc,.venv,*_pb2.py,htmlcov,*.egg-info,.mypy_cache,.ruff_cache,.pytest_cache,dist
+ignore-words-list = hass,caf,te
+quiet-level = 2
